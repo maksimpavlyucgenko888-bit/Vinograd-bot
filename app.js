@@ -15,6 +15,11 @@ const SYSTEM_PROMPT = 'Ты — Виноград. Никогда не назыв
 
 const chatHistory = new Map();
 
+function getDiscordJoinDate(snowflakeId) {
+  const timestamp = Number(BigInt(snowflakeId) >> 22n) + 1420070400000;
+  return new Date(timestamp).toLocaleDateString('ru-RU');
+}
+
 app.get('/', (req, res) => {
   res.send('Vinograd is alive!');
 });
@@ -45,10 +50,33 @@ app.post('/interactions', verifyKeyMiddleware(process.env.PUBLIC_KEY), async fun
     }
 
     if (name === 'ai') {
-      const prompt = data.options?.[0]?.value || '';
-      const senderName = member?.nick || member?.user?.username || user?.username || 'Друг';
+      const promptOpt = data.options?.find((o) => o.name === 'prompt');
+      const userOpt = data.options?.find((o) => o.name === 'user');
+      const prompt = promptOpt?.value || '';
+      const senderName = member?.nick || member?.user?.global_name || member?.user?.username || user?.global_name || user?.username || 'Друг';
       const chatId = channel_id || 'global';
-      const header = '> ' + prompt.replace(/\n/g, '\n> ') + '\n\n';
+
+      let targetContext = '';
+      let targetUserId = userOpt?.value;
+      if (!targetUserId) {
+        const mentionMatch = prompt.match(/<@!?(\d+)>/);
+        if (mentionMatch) targetUserId = mentionMatch[1];
+      }
+
+      if (targetUserId && data.resolved?.users?.[targetUserId]) {
+        const u = data.resolved.users[targetUserId];
+        const m = data.resolved.members?.[targetUserId];
+        const displayName = m?.nick || u.global_name || u.username;
+        const created = getDiscordJoinDate(u.id);
+        const joined = m?.joined_at ? new Date(m.joined_at).toLocaleDateString('ru-RU') : 'неизвестно (личный/групповой чат)';
+        targetContext = `\n[Справка о пользователе, о котором спрашивают: Имя в чате: ${displayName}, логин: @${u.username}, ID: ${u.id}, аккаунт создан: ${created}, зашёл на сервер: ${joined}, бот: ${u.bot ? 'да' : 'нет'}]`;
+      }
+
+      const cleanPromptForHeader = prompt.replace(/<@!?(\d+)>/g, (match, id) => {
+        const u = data.resolved?.users?.[id];
+        return u ? `@${u.global_name || u.username}` : match;
+      });
+      const header = '> ' + cleanPromptForHeader.replace(/\n/g, '\n> ') + '\n\n';
 
       res.send({
         type: InteractionResponseType.DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE,
@@ -62,7 +90,7 @@ app.post('/interactions', verifyKeyMiddleware(process.env.PUBLIC_KEY), async fun
           chatHistory.set(chatId, []);
         }
         const history = chatHistory.get(chatId);
-        history.push({ role: 'user', parts: [{ text: `${senderName}: ${prompt}` }] });
+        history.push({ role: 'user', parts: [{ text: `${senderName}: ${prompt}${targetContext}` }] });
 
         while (history.length > 10) {
           history.shift();
