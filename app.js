@@ -13,12 +13,14 @@ const app = express();
 const PORT = process.env.PORT || 3000;
 const SYSTEM_PROMPT = 'Ты — Виноград. Никогда не называй себя нейросетью или Gemini, ты всегда Виноград. Общайся как свой друг в чате: коротко, по делу, на русском языке, по-братски. Если на тебя наезжают или грубят — отвечай жёстким сарказмом и колкой прожаркой, но без мата и прямых оскорблений.';
 
+const chatHistory = new Map();
+
 app.get('/', (req, res) => {
   res.send('Vinograd is alive!');
 });
 
 app.post('/interactions', verifyKeyMiddleware(process.env.PUBLIC_KEY), async function (req, res) {
-  const { type, data, token } = req.body;
+  const { type, data, token, channel_id, member, user } = req.body;
 
   if (type === InteractionType.PING) {
     return res.send({ type: InteractionResponseType.PONG });
@@ -44,6 +46,8 @@ app.post('/interactions', verifyKeyMiddleware(process.env.PUBLIC_KEY), async fun
 
     if (name === 'ai') {
       const prompt = data.options?.[0]?.value || '';
+      const senderName = member?.nick || member?.user?.username || user?.username || 'Друг';
+      const chatId = channel_id || 'global';
       const header = '> ' + prompt.replace(/\n/g, '\n> ') + '\n\n';
 
       res.send({
@@ -53,6 +57,17 @@ app.post('/interactions', verifyKeyMiddleware(process.env.PUBLIC_KEY), async fun
       (async () => {
         const webhookPath = ['', 'api', 'v10', 'webhooks', process.env.APP_ID, token, 'messages', '@original'].join('/');
         const webhookUrl = 'https://' + ['discord', 'com'].join('.') + webhookPath;
+
+        if (!chatHistory.has(chatId)) {
+          chatHistory.set(chatId, []);
+        }
+        const history = chatHistory.get(chatId);
+        history.push({ role: 'user', parts: [{ text: `${senderName}: ${prompt}` }] });
+
+        while (history.length > 10) {
+          history.shift();
+        }
+
         try {
           const geminiHost = ['generativelanguage', 'googleapis', 'com'].join('.');
           const geminiPath = ['', 'v1beta', 'models', 'gemini-3.5-flash-lite:generateContent'].join('/');
@@ -62,7 +77,7 @@ app.post('/interactions', verifyKeyMiddleware(process.env.PUBLIC_KEY), async fun
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
-              contents: [{ parts: [{ text: prompt }] }],
+              contents: history,
             }),
           });
 
@@ -71,6 +86,10 @@ app.post('/interactions', verifyKeyMiddleware(process.env.PUBLIC_KEY), async fun
             result.candidates?.[0]?.content?.parts?.[0]?.text ||
             result.error?.message ||
             'Не удалось получить ответ.';
+
+          if (result.candidates?.[0]?.content) {
+            history.push({ role: 'model', parts: [{ text: aiText }] });
+          }
 
           let fullMessage = header + aiText;
           if (fullMessage.length > 1950) {
